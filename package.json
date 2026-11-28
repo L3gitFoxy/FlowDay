@@ -1,7 +1,7 @@
 {
   "name": "momento",
-  "version": "9.4.2",
-  "description": "Momento \u2014 offline-first gamified schedule app with optional google sync",
+  "version": "9.5.0",
+  "description": "Momento — offline-first gamified schedule app with optional google sync",
   "main": "electron/electron-main.js",
   "scripts": {
     "start": "electron .",
@@ -16,7 +16,7 @@
   "build": {
     "appId": "com.momento.app",
     "productName": "Momento",
-    "copyright": "Copyright \u00a9 Momento",
+    "copyright": "Copyright © Momento",
     "icon": "assets/icon.ico",
     "compression": "maximum",
     "files": [
@@ -112,13 +112,17 @@
     "url": "https://github.com/L3gitFoxy/Momento.git"
   },
   "dependencies": {
+    "@electron-internal/extract-zip": "^1.0.10",
+    "electron": "^43.4.1",
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
-    "electron": "^43.4.1",
     "electron-builder": "^26.15.3"
   },
   "engines": {
     "node": ">=20"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
   }
 }

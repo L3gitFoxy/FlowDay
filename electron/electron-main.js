@@ -460,7 +460,6 @@ ipcMain.handle('momento-get-app-version', () => {
 
 
 function momentoBackupRoot() {
-  // Prefer C:\Momento\backup when that tree exists (matches users.json location)
   const candidates = [];
   try {
     if (process.platform === 'win32') {
@@ -565,6 +564,34 @@ ipcMain.handle('momento-backup-restore', async (_evt, payload) => {
     }
     if (!j.data || typeof j.data !== 'object') return { ok: false, error: 'Backup has no data' };
     return { ok: true, data: j.data, name: j.name, createdAt: j.createdAt, account: j.account };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
+});
+
+ipcMain.handle('momento-backup-delete', async (_evt, payload) => {
+  try {
+    const account = sanitizeBackupAccount(payload && payload.account);
+    const fileName = path.basename(String((payload && payload.file) || ''));
+    if (!fileName.endsWith('.json')) return { ok: false, error: 'Invalid backup file' };
+    const dir = accountBackupDir(account);
+    const full = path.join(dir, fileName);
+    // Stay inside this account's folder, no traversal.
+    if (path.dirname(path.resolve(full)) !== path.resolve(dir)) {
+      return { ok: false, error: 'Invalid backup path' };
+    }
+    if (!fs.existsSync(full)) return { ok: false, error: 'Backup not found' };
+    try {
+      const j = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (!j || j.momentoBackup !== 1) return { ok: false, error: 'Not a Momento backup' };
+      if (sanitizeBackupAccount(j.account) !== account) {
+        return { ok: false, error: 'This backup belongs to another account' };
+      }
+    } catch (e) {
+      return { ok: false, error: 'Unreadable backup file' };
+    }
+    fs.unlinkSync(full);
+    return { ok: true, file: fileName };
   } catch (e) {
     return { ok: false, error: (e && e.message) || String(e) };
   }

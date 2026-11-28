@@ -7225,6 +7225,32 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
   from { transform: translateY(1px) scale(1); filter: drop-shadow(0 0 3px rgba(255,100,0,0.7)) brightness(1); }
   to { transform: translateY(-2px) scale(1.18); filter: drop-shadow(0 0 7px rgba(255,160,0,1)) brightness(1.25); }
 }
+.backup-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.backup-rule-text {
+  flex: 1 1 auto;
+  min-width: 150px;
+  font-size: 0.83rem;
+  color: var(--text-color, #eee);
+  opacity: 0.9;
+}
+.backup-rule-num {
+  flex: 0 0 72px;
+  width: 72px;
+  text-align: center;
+  padding: 6px 8px;
+}
+.backup-rule-unit {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 86px;
+  padding: 6px 8px;
+}
 .backup-list {
   display: flex;
   flex-direction: column;

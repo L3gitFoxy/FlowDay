@@ -1667,6 +1667,7 @@ function finishAuth() {
         renderPresetsManager();
         renderCurrentDay();
         updateClock();
+        try { scheduleAutoBackupTicker(); } catch (e) {}
         updateXPDisplay();
         renderThemeSwatches();
         renderChimeSwatches();
@@ -2164,15 +2165,55 @@ function confirmCopyDayTo(targetDay) {
 window.closeCopyDayModal = closeCopyDayModal;
 window.confirmCopyDayTo = confirmCopyDayTo;
 
+// Uncheck every completed block in the week that lapsed.
+// XP is intentionally kept (that is the app's existing behaviour), but the
+// checkboxes, per-block XP flags and per-slot claim records are cleared so
+// the new week starts fresh instead of showing everything already ticked.
+function uncheckAllBlocksForNewWeek() {
+    let cleared = 0;
+    DAYS.forEach((day) => {
+        const blocks = data.schedules && data.schedules[day];
+        if (!Array.isArray(blocks)) return;
+        blocks.forEach((blk) => {
+            if (!blk) return;
+            if (blk.completed) cleared++;
+            blk.completed = false;
+            blk.xpAwarded = false;
+            blk.xpAmount = 0;
+            blk.keyGenerated = false;
+        });
+    });
+    // Fresh claim records so crate keys can roll again this week.
+    if (data.dayClaims && typeof data.dayClaims === "object") {
+        Object.keys(data.dayClaims).forEach((k) => {
+            const rec = data.dayClaims[k];
+            if (rec && typeof rec === "object") {
+                rec.full = false;
+                rec.slots = {};
+            }
+        });
+    }
+    return cleared;
+}
+
 function checkAutoWeeklyReset() {
     const currentWeek = getWeekIdentifier();
-    if (data.lastResetWeek && data.lastResetWeek !== currentWeek) {
+    if (!data.lastResetWeek) {
         data.lastResetWeek = currentWeek;
         saveData();
-        setTimeout(() => showSavedMessage("New week, completed blocks and XP kept."), 1000);
-    } else if (data.lastResetWeek !== currentWeek) {
-        data.lastResetWeek = currentWeek;
-        saveData();
+        return;
+    }
+    if (data.lastResetWeek === currentWeek) return;
+
+    const cleared = uncheckAllBlocksForNewWeek();
+    data.lastResetWeek = currentWeek;
+    saveData();
+    if (cleared > 0) {
+        setTimeout(() => {
+            if (typeof showToast === "function") {
+                showToast("🗓️ New week — " + cleared + " completed block(s) reset. XP kept.", "info");
+            }
+        }, 1000);
     }
 }
 
@@ -2709,6 +2750,7 @@ function buildDayTabs() {
 }
 
 function renderCurrentDay() {
+    try { checkAutoWeeklyReset(); } catch (e) {}
     const day = DAYS[data.currentDay];
 
     const label = document.getElementById("current-day-label");
@@ -3633,7 +3675,7 @@ function populatePresetMenus() {
     updateNotifBtnLabel();
 }
 
-function applyPreset() {
+async function applyPreset() {
     const select = document.getElementById("preset-select");
     if (!select || !select.value) return alert("Select a preset first.");
     const name = select.value;
@@ -3642,15 +3684,18 @@ function applyPreset() {
     const todayIdx = typeof getTodayIndex === "function" ? getTodayIndex() : 0;
     let lost = 0;
     let daysTouched = 0;
-    DAYS.forEach((day, i) => {
-        if (i < todayIdx) return; 
+    for (let i = todayIdx; i < DAYS.length; i++) {
+        const day = DAYS[i];
         daysTouched++;
-        
-        
         const incoming = deepClone(data.presets[name][day] || []);
-        if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incoming);
-        else data.schedules[day] = incoming.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0, keyGenerated: false }));
-    });
+        const mode = await computePresetApplyMode(day);
+        if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incoming, mode);
+        else {
+            const blocks = incoming.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0, keyGenerated: false }));
+            if (mode === "cleanApply") blocks.forEach(b => { b.completed = false; });
+            data.schedules[day] = blocks;
+        }
+    }
     data.appliedRoutine = name;
     saveData();
     renderCurrentDay();
@@ -3662,14 +3707,71 @@ function applyPreset() {
         : `✓ "${name}" applied to ${daysTouched} day(s) from today onward.`);
 }
 
-function applySingleDayPreset() {
+// Interactive toast that asks how to apply a preset when the day has completed blocks.
+// Resolves "cleanApply" (uncheck everything) or "preserveDone" (keep already-checked blocks).
+// The choice toast auto-resolves to "preserveDone" after ~8 seconds if untouched.
+function showPresetApplyChoiceToast(dayName, checkedCount) {
+    return new Promise((resolve) => {
+        document.querySelectorAll(".preset-choice-toast").forEach((t) => { try { t.remove(); } catch (e) {} });
+        const el = document.createElement("div");
+        el.className = "sync-toast preset-choice-toast";
+        el.textContent = `You have ${checkedCount} completed block(s) for ${dayName}. How to apply the preset?`;
+        el.style.zIndex = "2147483647";
+        el.style.cursor = "default";
+
+        const btnClean = document.createElement("button");
+        btnClean.type = "button";
+        btnClean.textContent = "Cleanly whole day/week";
+        btnClean.className = "app-settings-update-btn";
+        btnClean.style.marginLeft = "8px";
+        btnClean.onclick = () => { try { el.remove(); } catch (e) {}; resolve("cleanApply"); };
+
+        const btnRest = document.createElement("button");
+        btnRest.type = "button";
+        btnRest.textContent = "Rest of day/week";
+        btnRest.className = "app-settings-update-btn";
+        btnRest.style.marginLeft = "6px";
+        btnRest.onclick = () => { try { el.remove(); } catch (e) {}; resolve("preserveDone"); };
+
+        const btnCancel = document.createElement("button");
+        btnCancel.type = "button";
+        btnCancel.textContent = "Cancel";
+        btnCancel.className = "app-settings-hint-btn";
+        btnCancel.style.marginLeft = "6px";
+        btnCancel.onclick = () => { try { el.remove(); } catch (e) {}; resolve("cancel"); };
+
+        el.appendChild(btnClean);
+        el.appendChild(btnRest);
+        el.appendChild(btnCancel);
+        document.body.appendChild(el);
+        setTimeout(() => el.classList.add("show"), 20);
+
+        const t = setTimeout(() => {
+            try { el.classList.remove("show"); setTimeout(() => { try { el.remove(); } catch (e) {} }, 450); } catch (e) {}
+            resolve("preserveDone");
+        }, 8000);
+        el._t = t;
+    });
+}
+
+async function computePresetApplyMode(dayName) {
+    const blocks = (data.schedules && data.schedules[dayName]) || [];
+    const checked = blocks.filter(b => b.completed);
+    if (checked.length === 0) return "preserveDone";
+    const choice = await showPresetApplyChoiceToast(dayName, checked.length);
+    if (choice === "cleanApply") return "cleanApply";
+    return "preserveDone";
+}
+
+async function applySingleDayPreset() {
     const select = document.getElementById("single-day-preset-select");
     if (!select || !select.value) return alert("Select a preset first.");
     const name = select.value;
     const day = DAYS[data.currentDay];
 
     const incomingDay = deepClone(data.presets[name][day] || []);
-    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay);
+    const mode = await computePresetApplyMode(day);
+    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay, mode);
     else data.schedules[day] = incomingDay.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0 }));
     data.appliedRoutine = `${name} → ${day}`;
     saveData();
@@ -3679,9 +3781,10 @@ function applySingleDayPreset() {
     showSavedMessage(`✓ "${name}" applied to ${day}.`);
 }
 
-function applyCustomDayPreset(day,name){
+async function applyCustomDayPreset(day,name){
     const incomingDay = deepClone(data.presets[name][day] || []);
-    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay);
+    const mode = await computePresetApplyMode(day);
+    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay, mode);
     else data.schedules[day] = incomingDay.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0 }));
     data.appliedRoutine = `${name} → ${day}`;
     saveData();
@@ -4552,7 +4655,8 @@ function showThemeLockedPopup(theme) {
     document.body.appendChild(el);
 }
 
-function mergeDaySchedulePreservingDone(day, incomingBlocks) {
+function mergeDaySchedulePreservingDone(day, incomingBlocks, mode) {
+    const preserveDone = (mode !== "cleanApply");
     const prev = (data.schedules[day] || []).slice();
     const incoming = Array.isArray(incomingBlocks) ? incomingBlocks : [];
     const next = incoming.map((blk) => {
@@ -4565,7 +4669,7 @@ function mergeDaySchedulePreservingDone(day, incomingBlocks) {
             String(p.end || "").slice(0, 5) === end &&
             (p.completed || p.xpAwarded)
         );
-        if (match) {
+        if (match && preserveDone) {
             return {
                 task: name, start, end,
                 completed: true,
@@ -4582,19 +4686,23 @@ function mergeDaySchedulePreservingDone(day, incomingBlocks) {
             isSleep: !!blk.isSleep, notes: blk.notes || ""
         };
     });
-    prev.filter(p => p && (p.completed || p.xpAwarded) && !p.isSleep).forEach((p) => {
-        const still = next.some(n =>
-            String(n.task || "").toLowerCase() === String(p.task || "").toLowerCase() &&
-            String(n.start || "").slice(0, 5) === String(p.start || "").slice(0, 5)
-        );
-        if (!still) {
-            next.push({
-                task: p.task, start: p.start, end: p.end,
-                completed: true, xpAwarded: !!p.xpAwarded, xpAmount: p.xpAmount || 0,
-                keyGenerated: !!p.keyGenerated, isSleep: !!p.isSleep, notes: p.notes || ""
-            });
-        }
-    });
+    // Preserve previously-completed blocks that no longer exist in the incoming set,
+    // but only when we are NOT cleanly re-applying the whole day/week.
+    if (preserveDone) {
+        prev.filter(p => p && (p.completed || p.xpAwarded) && !p.isSleep).forEach((p) => {
+            const still = next.some(n =>
+                String(n.task || "").toLowerCase() === String(p.task || "").toLowerCase() &&
+                String(n.start || "").slice(0, 5) === String(p.start || "").slice(0, 5)
+            );
+            if (!still) {
+                next.push({
+                    task: p.task, start: p.start, end: p.end,
+                    completed: true, xpAwarded: !!p.xpAwarded, xpAmount: p.xpAmount || 0,
+                    keyGenerated: !!p.keyGenerated, isSleep: !!p.isSleep, notes: p.notes || ""
+                });
+            }
+        });
+    }
     next.sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
     data.schedules[day] = next;
     return next;
@@ -10451,7 +10559,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "9.4.2";
+const CHANGELOG_VERSION = "9.5.0";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -11368,6 +11476,12 @@ const DEFAULT_APP_SETTINGS = {
     usePersonalForPlan: false,
     usePersonalForChat: false,
     systemPrompt: "",
+    // Automatic backups
+    autoBackupEnabled: false,
+    autoBackupIntervalDays: 7,
+    autoBackupIntervalUnit: "days", // "days" | "weeks" | "months"
+    autoBackupRetentionDays: 30,
+    autoBackupRetentionUnit: "days", // "days" | "weeks" | "months"
     volumes: {
         complete: 100,
         levelup: 100,
@@ -11430,6 +11544,11 @@ function readSettingsFromUi() {
         personalApiModel: ((document.getElementById("set-personal-model") || {}).value || "").trim(),
         usePersonalForPlan: !!(document.getElementById("set-personal-plan") || {}).checked,
         usePersonalForChat: !!(document.getElementById("set-personal-chat") || {}).checked,
+        autoBackupEnabled: !!(document.getElementById("set-auto-backup-enabled") || {}).checked,
+        autoBackupIntervalDays: Math.max(1, Number((document.getElementById("set-auto-backup-interval") || {}).value) || 7),
+        autoBackupIntervalUnit: ((document.getElementById("set-auto-backup-interval-unit") || {}).value === "weeks" || (document.getElementById("set-auto-backup-interval-unit") || {}).value === "months") ? (document.getElementById("set-auto-backup-interval-unit") || {}).value : "days",
+        autoBackupRetentionDays: Math.max(1, Number((document.getElementById("set-auto-backup-retention") || {}).value) || 30),
+        autoBackupRetentionUnit: ((document.getElementById("set-auto-backup-retention-unit") || {}).value === "weeks" || (document.getElementById("set-auto-backup-retention-unit") || {}).value === "months") ? (document.getElementById("set-auto-backup-retention-unit") || {}).value : "days",
         systemPrompt: ((document.getElementById("set-system-prompt") || {}).value || ""),
         volumes: {
             complete: vol("vol-complete"),
@@ -11629,6 +11748,8 @@ function saveAppSettingsFromUi() {
     if (typeof showToast === "function") showToast("Settings saved", "success");
     _settingsDirty = false;
     toggleAppSettings(false, true);
+    try { scheduleAutoBackupTicker(); } catch (e) {}
+    try { renderAutoBackupStatus(); } catch (e) {}
 }
 
 function saveAppSettings() { saveAppSettingsFromUi(); }
@@ -11694,6 +11815,19 @@ function populateAppSettingsUi() {
     const vma = document.getElementById("volume-mixer-arrow");
     if (spa) spa.textContent = "▾";
     if (vma) vma.textContent = "▾";
+
+    const abEn = document.getElementById("set-auto-backup-enabled");
+    const abInt = document.getElementById("set-auto-backup-interval");
+    const abUnit = document.getElementById("set-auto-backup-interval-unit");
+    const abRet = document.getElementById("set-auto-backup-retention");
+    const abRetUnit = document.getElementById("set-auto-backup-retention-unit");
+    if (abEn) abEn.checked = !!s.autoBackupEnabled;
+    if (abInt) abInt.value = String(Math.max(1, Number(s.autoBackupIntervalDays) || 7));
+    if (abUnit) abUnit.value = (s.autoBackupIntervalUnit === "weeks" || s.autoBackupIntervalUnit === "months") ? s.autoBackupIntervalUnit : "days";
+    if (abRet) abRet.value = String(Math.max(1, Number(s.autoBackupRetentionDays) || 30));
+    if (abRetUnit) abRetUnit.value = (s.autoBackupRetentionUnit === "weeks" || s.autoBackupRetentionUnit === "months") ? s.autoBackupRetentionUnit : "days";
+
+    try { renderAutoBackupStatus(); } catch (e) {}
     bindSettingsDirtyListeners();
     _settingsDirty = false;
 }
@@ -12175,7 +12309,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "9.4.2";
+    var FALLBACK = "9.5.0";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -13629,6 +13763,175 @@ function currentBackupAccountId() {
         if (session && session.username) return String(session.username);
     } catch (e) {}
     return "local";
+}
+
+// ---------------------------------------------------------------------------
+// Automatic backups
+// ---------------------------------------------------------------------------
+const AUTO_BACKUP_LAST_KEY = "MOMENTO_AUTO_BACKUP_LAST";
+
+// A "month" is treated as 30 days for scheduling purposes; exact calendar
+// months are not needed and would make the setting impossible to predict.
+function autoBackupUnitToDays(value, unit) {
+    const n = Math.max(1, Number(value) || 1);
+    if (unit === "weeks") return n * 7;
+    if (unit === "months") return n * 30;
+    return n;
+}
+
+function readAutoBackupSettings() {
+    const s = getAppSettings();
+    const intervalUnit = (s.autoBackupIntervalUnit === "weeks" || s.autoBackupIntervalUnit === "months")
+        ? s.autoBackupIntervalUnit : "days";
+    const retentionUnit = (s.autoBackupRetentionUnit === "weeks" || s.autoBackupRetentionUnit === "months")
+        ? s.autoBackupRetentionUnit : "days";
+    const intervalValue = Math.max(1, Number(s.autoBackupIntervalDays) || 7);
+    const retentionValue = Math.max(1, Number(s.autoBackupRetentionDays) || 30);
+    return {
+        enabled: !!s.autoBackupEnabled,
+        intervalValue,
+        intervalUnit,
+        retentionValue,
+        retentionUnit,
+        intervalDays: autoBackupUnitToDays(intervalValue, intervalUnit),
+        retentionDays: autoBackupUnitToDays(retentionValue, retentionUnit)
+    };
+}
+
+function readAutoBackupLastStamp(account) {
+    try {
+        const raw = localStorage.getItem(AUTO_BACKUP_LAST_KEY);
+        if (!raw) return 0;
+        const j = JSON.parse(raw);
+        const t = j && j[account] ? Date.parse(j[account]) : 0;
+        return isFinite(t) ? t : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function writeAutoBackupLastStamp(account, isoOrMs) {
+    try {
+        const raw = localStorage.getItem(AUTO_BACKUP_LAST_KEY);
+        const j = raw ? (JSON.parse(raw) || {}) : {};
+        const d = isoOrMs instanceof Date ? isoOrMs : new Date(isoOrMs || Date.now());
+        j[account] = isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+        localStorage.setItem(AUTO_BACKUP_LAST_KEY, JSON.stringify(j));
+    } catch (e) {}
+}
+
+function describeAutoBackupSchedule(cfg) {
+    const unitWord = (n, u) => n + " " + (n === 1 ? u.replace(/s$/, "") : u);
+    return {
+        every: unitWord(cfg.intervalValue, cfg.intervalUnit),
+        keep: unitWord(cfg.retentionValue, cfg.retentionUnit)
+    };
+}
+
+function renderAutoBackupStatus() {
+    const el = document.getElementById("auto-backup-status");
+    if (!el) return;
+    const cfg = readAutoBackupSettings();
+    const account = currentBackupAccountId();
+    if (!cfg.enabled) {
+        el.textContent = "Automatic backups are off. Turn them on to protect your schedule.";
+        return;
+    }
+    const words = describeAutoBackupSchedule(cfg);
+    const last = readAutoBackupLastStamp(account);
+    let lastText = "no automatic backup yet";
+    if (last) {
+        const mins = Math.floor((Date.now() - last) / 60000);
+        if (mins < 60) lastText = "last one " + Math.max(0, mins) + " min ago";
+        else if (mins < 1440) lastText = "last one " + Math.floor(mins / 60) + "h ago";
+        else lastText = "last one " + Math.floor(mins / 1440) + " day(s) ago";
+    }
+    el.textContent = "Backs up every " + words.every + " · deletes backups older than "
+        + words.keep + " · " + lastText + ".";
+}
+
+// Delete every backup file in this account's folder that is older than the
+// retention window. Works off the file's createdAt stamp from the main process.
+async function pruneOldBackups(cfg) {
+    const api = window.electronAPI;
+    if (!(api && typeof api.listBackups === "function" && typeof api.deleteBackup === "function")) {
+        return { ok: false, removed: 0, reason: "desktop-only" };
+    }
+    const account = currentBackupAccountId();
+    const r = await api.listBackups({ account });
+    if (!r || !r.ok || !Array.isArray(r.items)) return { ok: false, removed: 0 };
+    const cutoff = Date.now() - (cfg.retentionDays * 86400000);
+    let removed = 0;
+    for (const item of r.items) {
+        const t = item && item.createdAt ? Date.parse(item.createdAt) : 0;
+        if (!t || !isFinite(t)) continue;        // unknown age: leave it alone
+        if (t >= cutoff) continue;               // still inside the window
+        try {
+            const d = await api.deleteBackup({ account, file: item.file });
+            if (d && d.ok) removed++;
+        } catch (e) {}
+    }
+    return { ok: true, removed };
+}
+
+let _autoBackupRunning = false;
+
+// force = true is used by the "Run a backup now" button.
+async function runAutoBackupNow(force) {
+    const cfg = readAutoBackupSettings();
+    if (!cfg.enabled && !force) return { skipped: true };
+    if (_autoBackupRunning) return { skipped: true };
+    const account = currentBackupAccountId();
+    const last = readAutoBackupLastStamp(account);
+    const dueAt = last + (cfg.intervalDays * 86400000);
+    if (!force && last && Date.now() < dueAt) {
+        return { skipped: true, nextDue: dueAt };
+    }
+    _autoBackupRunning = true;
+    try {
+        const name = "auto-" + new Date().toISOString().slice(0, 10);
+        const api = window.electronAPI;
+        if (api && typeof api.createBackup === "function") {
+            const r = await api.createBackup({ account, name, data: data });
+            if (!r || !r.ok) {
+                if (force && typeof showToast === "function") {
+                    showToast((r && r.error) || "Automatic backup failed", "warn");
+                }
+                return { ok: false, error: r && r.error };
+            }
+            writeAutoBackupLastStamp(account, new Date());
+            let pruned = 0;
+            try {
+                const p = await pruneOldBackups(cfg);
+                pruned = p.removed || 0;
+            } catch (e) {}
+            renderAutoBackupStatus();
+            try { refreshBackupList(); } catch (e) {}
+            if (force && typeof showToast === "function") {
+                showToast("Backup saved" + (pruned ? " · removed " + pruned + " old backup(s)" : ""), "success");
+            }
+            return { ok: true, path: r.path, pruned };
+        }
+        // Browser fallback: we cannot write into the backup folder, so only
+        // stamp the time and tell the user once (never spam downloads).
+        if (force && typeof showToast === "function") {
+            showToast("Automatic backups need the desktop app", "warn");
+        }
+        return { ok: false, reason: "no-desktop-api" };
+    } finally {
+        _autoBackupRunning = false;
+    }
+}
+
+// Called on startup and whenever settings are saved.
+function scheduleAutoBackupTicker() {
+    try {
+        if (window._autoBackupTimer) clearInterval(window._autoBackupTimer);
+    } catch (e) {}
+    window._autoBackupTimer = setInterval(() => {
+        try { runAutoBackupNow(false); } catch (e) {}
+    }, 60 * 60 * 1000);   // hourly check, cheap; the interval gate does the work
+    try { runAutoBackupNow(false); } catch (e) {}
 }
 
 async function createDataRestorePoint() {

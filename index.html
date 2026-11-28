@@ -992,6 +992,38 @@
             </div>
 
             <hr class="app-settings-hr" />
+            <label class="app-settings-label">Automatic backups</label>
+            <p class="app-settings-hint">Momento quietly saves a restore point for <strong>this account</strong> in the background, so a bad sync or a crash can't wipe your blocks and XP.</p>
+
+            <label class="app-settings-check">
+                <input type="checkbox" id="set-auto-backup-enabled" data-settings-field />
+                Make automatic backups
+            </label>
+
+            <div class="backup-rule-row">
+                <span class="backup-rule-text">Back up when the last backup is older than</span>
+                <input type="number" id="set-auto-backup-interval" class="app-settings-input backup-rule-num" min="1" max="999" step="1" value="7" data-settings-field />
+                <select id="set-auto-backup-interval-unit" class="app-settings-input backup-rule-unit" data-settings-field>
+                    <option value="days">days</option>
+                    <option value="weeks">weeks</option>
+                    <option value="months">months</option>
+                </select>
+            </div>
+
+            <div class="backup-rule-row">
+                <span class="backup-rule-text">Automatically delete backups older than</span>
+                <input type="number" id="set-auto-backup-retention" class="app-settings-input backup-rule-num" min="1" max="999" step="1" value="30" data-settings-field />
+                <select id="set-auto-backup-retention-unit" class="app-settings-input backup-rule-unit" data-settings-field>
+                    <option value="days">days</option>
+                    <option value="weeks">weeks</option>
+                    <option value="months">months</option>
+                </select>
+            </div>
+
+            <p class="app-settings-hint" id="auto-backup-status">Automatic backups are off. Turn them on to protect your schedule.</p>
+            <button type="button" class="app-settings-hint-btn" onclick="runAutoBackupNow(true)">Run a backup now</button>
+
+            <hr class="app-settings-hr" />
             <label class="app-settings-label">Data restore points</label>
             <p class="app-settings-hint">Backups are stored under Momento/backup for <strong>this account only</strong>. Other profiles cannot see or restore them.</p>
             <input type="text" id="set-backup-name" class="app-settings-input" placeholder="Restore point name e.g. before-exam-week" maxlength="80" />

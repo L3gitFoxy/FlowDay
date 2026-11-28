@@ -44,5 +44,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restoreBackup: async (payload) => {
     try { return await ipcRenderer.invoke('momento-backup-restore', payload || {}); } catch (e) { return { ok: false, error: String(e) }; }
   },
+  deleteBackup: async (payload) => {
+    try { return await ipcRenderer.invoke('momento-backup-delete', payload || {}); } catch (e) { return { ok: false, error: String(e) }; }
+  },
   isDesktop: true
 });
