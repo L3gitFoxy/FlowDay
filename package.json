@@ -112,11 +112,10 @@
     "url": "https://github.com/L3gitFoxy/Momento.git"
   },
   "dependencies": {
-    "@electron-internal/extract-zip": "^1.0.10",
-    "electron": "^43.4.1",
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
+    "electron": "^43.4.1",
     "electron-builder": "^26.15.3"
   },
   "engines": {
